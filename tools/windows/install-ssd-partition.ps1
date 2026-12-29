@@ -156,6 +156,16 @@ function Get-DisplayOrder {
     }
     return , $order
 }
+function Get-BootSequence {
+    # {fwbootmgr} bootsequence = the firmware BootNext entry ('once'); GUIDs only, element names are not localized.
+    $seq = @(); $capture = $false
+    foreach ($line in (& bcdedit.exe /enum '{fwbootmgr}' 2>$null)) {
+        if ($line -match '^\s*bootsequence\s+(\{[^}]+\})\s*$') { $seq += $Matches[1].ToLowerInvariant(); $capture = $true; continue }
+        if ($capture -and $line -match '^\s+(\{[^}]+\})\s*$') { $seq += $Matches[1].ToLowerInvariant(); continue }
+        $capture = $false
+    }
+    return , $seq
+}
 function Test-EntryExists([string]$Guid) {
     # "bcdedit /enum {guid}" exits 0 for a missing id on some builds: search the full listing.
     return (((& bcdedit.exe /enum all 2>$null) | Out-String).ToLowerInvariant()).Contains($Guid.ToLowerInvariant())
@@ -776,6 +786,7 @@ function Invoke-Status {
             $order = Get-DisplayOrder
             $pos = [array]::IndexOf($order, $g)
             Say ("             firmware boot order position {0} of {1}{2}" -f ($pos + 1), $order.Count, $(if ($pos -eq 0) { ' (runs every boot)' } elseif ($pos -lt 0) { ' (not in the order - one-time menu/BootNext only)' } else { '' }))
+            Say ("             next boot only (BootNext/'once'): {0}" -f $(if ((Get-BootSequence) -contains $g) { 'ARMED - the next restart starts the unlocker' } else { 'not armed' }))
         } else { Warn "the boot entry $g no longer exists" }
     } else { Say '             (run elevated to read the firmware boot order)' }
     Say ("Partition  : disk {0} partition {1}, shim chain {2}, installed {3}" -f (Get-StateValue $s 'DiskNumber'), (Get-StateValue $s 'PartitionNumber'), $(if ((Get-StateValue $s 'Shim') -eq '1') { 'yes' } else { 'no' }), (Get-StateValue $s 'InstalledAt'))
@@ -794,7 +805,9 @@ function Invoke-Status {
         $item = Get-Item -LiteralPath $log
         Say ("loader.log : {0:N0} bytes, written {1}" -f $item.Length, $item.LastWriteTime)
         $lines = Get-Content -LiteralPath $log -ErrorAction SilentlyContinue
-        $hits = @($lines | Where-Object { $_ -match 'FINAL|VERDICT|CONFIRM:|CHAIN-BOUNDARY|NATIVE-GOP: (complete|shim|target owns|mirror)|GOP-REORDER' })
+        $hits = @($lines | Where-Object {
+                $_ -match 'CONFIRM:|SELECTOR RESULT|POST-FLR: verified|HANDOFF-OUT:|\bFINAL:|VERDICT|STOP|NATIVE-GOP: (complete|shim|resident|target owns|mirror|verified)|GOP-REORDER|CHAIN-BOUNDARY'
+            })
         foreach ($l in ($hits | Select-Object -Last 25)) { Say "  $l" }
     } else { Say 'loader.log : none yet (the unlocker has not run from this partition)' }
 }

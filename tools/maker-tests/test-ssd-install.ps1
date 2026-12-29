@@ -105,6 +105,7 @@ function global:bcdedit.exe {
             if ($a[1] -eq '{fwbootmgr}') {
                 'Firmware Boot Manager'; '-------------------'; 'identifier              {fwbootmgr}'
                 for ($i = 0; $i -lt $W.Order.Count; $i++) { if ($i -eq 0) { 'displayorder            ' + $W.Order[$i] } else { '                        ' + $W.Order[$i] } }
+                if ($W.BootNext) { 'bootsequence            ' + $W.BootNext }
                 'timeout                 0'
             } else { foreach ($k in $W.Bcd.Keys) { "identifier              $k" } }
         }
@@ -179,6 +180,19 @@ try {
     Check (Run { & $script status }) 'status runs (pending)'
     [NvuuFw]::Vars['MokListRT'] = [NvuuFw]::Vars['MokNew']
     Check (Run { & $script status }) 'status runs (enrolled)'
+    [IO.File]::WriteAllLines((Join-Path $volDir 'loader.log'), [string[]]@(
+        '[  965ms] INFO : loader: CONFIRM: no armed marker - Space/Enter/30s confirm semantics',
+        '[13159ms] INFO : loader::tx: SELECTOR RESULT: SS0=0x88888888 SS1=0x8',
+        '[13732ms] INFO : loader::tx: POST-FLR: verified (selectors survive AON)',
+        '[18437ms] INFO : loader::pci: HANDOFF-VGA-FINAL bridge Some((0, 0, 1, 1)) cmd=0x0007 bridgectl=0x0010',
+        '[18687ms] INFO : loader::tx: FINAL: transaction complete, all DMA released, bridge BME restored',
+        '[18728ms] INFO : loader::tx: HANDOFF-OUT: ss0=0x88888888 ss1=0x8 feat_plm=0xffffffff'))
+    $W.BootNext = $g
+    $out = & { & $script status *>&1 | Out-String }
+    Check ($out -match 'SELECTOR RESULT: SS0=0x88888888' -and $out -match 'POST-FLR: verified' -and $out -match 'FINAL: transaction complete' -and $out -match 'HANDOFF-OUT') 'status shows the unlock result lines'
+    Check ($out -notmatch 'HANDOFF-VGA-FINAL bridge') 'status hides bridge dump noise'
+    Check ($out -match 'BootNext/.once.\): ARMED') 'status shows an armed BootNext'
+    $W.BootNext = $null
 
     # 4. boot order actions
     Check (Run { & $script once }) 'once'; Check ($W.BootNext -eq $g) 'BootNext = entry'
