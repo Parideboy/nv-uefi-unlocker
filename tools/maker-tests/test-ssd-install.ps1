@@ -34,6 +34,7 @@ $global:W = @{
     Order = New-Object System.Collections.ArrayList
     BootNext = $null
     FailCopy = $false
+    SizeMin = 10GB
 }
 [void]$W.Parts.Add([pscustomobject]@{ DiskNumber = 5; PartitionNumber = 1; Offset = 1MB; Size = 100GB; DriveLetter = 'F'; Guid = '{11111111-1111-1111-1111-111111111111}'; FS = 'NTFS'; Label = 'DATA'; Path = '\\?\Volume{f}\' })
 [void]$W.Order.Add('{9dea862c-5cdd-4e70-acc1-f32b344d4795}')
@@ -54,7 +55,7 @@ function global:Get-Volume { [CmdletBinding(SupportsShouldProcess = $true)]
     if ($Partition) { $p = $W.Parts | Where-Object { $_.Guid -eq $Partition.Guid } | Select-Object -First 1; if ($p -and $p.FS) { & $mk $p }; return }
     foreach ($p in $W.Parts) { if ($p.FS) { & $mk $p } }
 }
-function global:Get-PartitionSupportedSize { [CmdletBinding(SupportsShouldProcess = $true)] param([string]$DriveLetter, [int]$DiskNumber, [int]$PartitionNumber) [pscustomobject]@{ SizeMin = 10GB; SizeMax = 100GB } }
+function global:Get-PartitionSupportedSize { [CmdletBinding(SupportsShouldProcess = $true)] param([string]$DriveLetter, [int]$DiskNumber, [int]$PartitionNumber) [pscustomobject]@{ SizeMin = $W.SizeMin; SizeMax = 100GB } }
 function global:Resize-Partition { [CmdletBinding(SupportsShouldProcess = $true)] 
     param([string]$DriveLetter, [int]$DiskNumber = -1, [int]$PartitionNumber = -1, [int64]$Size)
     $p = if ($DriveLetter) { $W.Parts | Where-Object { $_.DriveLetter -eq $DriveLetter } } else { $W.Parts | Where-Object { $_.DiskNumber -eq $DiskNumber -and $_.PartitionNumber -eq $PartitionNumber } }
@@ -72,6 +73,11 @@ function global:Format-Volume { [CmdletBinding(SupportsShouldProcess = $true)] p
 function global:Remove-Partition { [CmdletBinding(SupportsShouldProcess = $true)] param([int]$DiskNumber, [int]$PartitionNumber) $p = $W.Parts | Where-Object { $_.PartitionNumber -eq $PartitionNumber }; $W.Parts.Remove($p); Remove-Item -LiteralPath $global:VolDir -Recurse -Force -ErrorAction SilentlyContinue }
 function global:Get-BitLockerVolume { [CmdletBinding(SupportsShouldProcess = $true)] param([string]$MountPoint) [pscustomobject]@{ ProtectionStatus = 'Off' } }
 function global:Confirm-SecureBootUEFI { $true }
+function global:Get-WinEvent {
+    [CmdletBinding()] param($FilterHashtable, [int]$MaxEvents)
+    $mk = { param($v) [pscustomobject]@{ Value = $v } }
+    [pscustomobject]@{ TimeCreated = (Get-Date); Properties = @((& $mk '(F:)'), (& $mk '\\?\Volume{f}'), (& $mk '\pagefile.sys::$DATA'), (& $mk '0x1'), (& $mk '0x2')) }
+}
 function global:Get-SecureBootUEFI { [CmdletBinding(SupportsShouldProcess = $true)] param([string]$Name) [pscustomobject]@{ Bytes = [Text.Encoding]::ASCII.GetBytes('....Microsoft Corporation UEFI CA 2011....') } }
 function global:fsutil.exe { $global:LASTEXITCODE = 0 }
 function global:bcdedit.exe {
@@ -194,7 +200,19 @@ try {
     Check (-not (Test-Path $testReg)) 'rollback left no state'
     $W.FailCopy = $false
 
-    # 9. Secure Boot off -> direct chain
+    # 9. a volume pinned by its page file: refused before the prompt, nothing changed, the blocker named
+    $W.SizeMin = 100GB
+    # no -Yes: had it reached the YES prompt, the answer would not be YES and it would fail with 'cancelled'
+    $out = & { try { & $script install -UsbRoot $UsbRoot *>&1 | Out-String } catch { $_.Exception.Message } }
+    Check ($out -match 'pagefile\.sys' -and $out -match 'Nothing was changed') 'pinned volume refused with the page-file advice'
+    Check ($out -notmatch 'cancelled') 'refused before the confirmation prompt'
+    Check ((($W.Parts | Where-Object { $_.PartitionNumber -eq 1 }).Size) -eq 100GB -and @($W.Parts).Count -eq 1) 'nothing changed on the disk'
+    Check (-not (Test-Path $testReg)) 'no state written'
+    $out = & { try { & $script plan -UsbRoot $UsbRoot *>&1 | Out-String } catch { $_.Exception.Message } }
+    Check ($out -match 'WARNING: F: can shrink by only' -and $out -match 'Plan only') 'plan warns about the pinned volume'
+    $W.SizeMin = 10GB
+
+    # 10. Secure Boot off -> direct chain
     function global:Confirm-SecureBootUEFI { $false }
     Check (Run { & $script install -UsbRoot $UsbRoot -Yes -BootNext }) 'install (Secure Boot off, -BootNext)'
     Check ((Sha (Join-Path $volDir 'EFI\BOOT\BOOTX64.EFI')) -eq (Sha (Join-Path $UsbRoot 'EFI\BOOT\BOOTX64.EFI'))) 'BOOTX64.EFI is the unlocker itself'

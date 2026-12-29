@@ -477,6 +477,45 @@ function Remove-AutoLetter($Partition) {
         Remove-PartitionAccessPath -DiskNumber $q.DiskNumber -PartitionNumber $q.PartitionNumber -AccessPath ([string]$q.DriveLetter + ':\') -ErrorAction SilentlyContinue
     }
 }
+function Get-ShrinkBlocker([string]$Letter, [datetime]$Since) {
+    # Get-PartitionSupportedSize runs a shrink analysis that logs Defrag event 259 with the last
+    # unmovable file (Properties: [0] "(X:)", [1] volume path, [2] file). Read the fields, not the
+    # localized message text.
+    try {
+        $ev = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Microsoft-Windows-Defrag'; Id = 259; StartTime = $Since } -MaxEvents 20 -ErrorAction Stop
+        foreach ($e in $ev) {
+            if ($e.Properties.Count -ge 3 -and [string]$e.Properties[0].Value -eq ('(' + $Letter + ':)')) {
+                return ([string]$e.Properties[2].Value -replace '::\$DATA$', '')
+            }
+        }
+    } catch { }
+    return $null
+}
+function Get-ShrinkAdvice([string]$Letter, [string]$File) {
+    if (-not $File) { return "Free space at the end of ${Letter}: is pinned by an unmovable file. Run 'defrag ${Letter}: /X' (consolidate free space) and retry, or pick another drive with -ShrinkDrive." }
+    $f = $File.ToLowerInvariant()
+    if ($f -eq '\pagefile.sys') {
+        return "${Letter}:\pagefile.sys (the page file) sits at the end of the volume and cannot move while in use. Either pick another drive with -ShrinkDrive, or: System Properties > Advanced > Performance Settings > Advanced > Virtual memory > Change, select ${Letter}:, 'No paging file', Set, OK, restart, run install again, then put the page file back the same way (it is re-created wherever there is room)."
+    }
+    if ($f -eq '\hiberfil.sys') { return "${Letter}:\hiberfil.sys (hibernation) pins the end of the volume. 'powercfg /h off' (elevated) removes it; 'powercfg /h on' restores it after the install." }
+    if ($f -like '\system volume information*') { return "System Restore / shadow-copy data pins the end of ${Letter}:. Turn System Protection off for ${Letter}: (or delete its restore points) and retry, or pick another drive with -ShrinkDrive." }
+    if ($f -like '\$extend\$usnjrnl*') { return "The NTFS change journal pins the end of ${Letter}:. 'defrag ${Letter}: /X' may move enough; otherwise pick another drive with -ShrinkDrive." }
+    return "The last unmovable file on ${Letter}: is $File. Move or delete it, run 'defrag ${Letter}: /X', or pick another drive with -ShrinkDrive."
+}
+# Can $Pick give up the partition + slack? @{ Ok; Known; Text }. Needs elevation (CIM access).
+function Test-ShrinkRoom($Pick) {
+    $since = (Get-Date).AddSeconds(-5)
+    try {
+        $p = Get-Partition -DriveLetter $Pick.Letter -ErrorAction Stop
+        $sup = Get-PartitionSupportedSize -DriveLetter $Pick.Letter -ErrorAction Stop
+    } catch { return @{ Ok = $true; Known = $false; Text = 'not checked here (needs an elevated PowerShell; install checks it before asking)' } }
+    $need = [int64]$SizeMiB * 1MB + $SlackBytes
+    $room = $p.Size - $sup.SizeMin
+    if ($room -ge $need) { return @{ Ok = $true; Known = $true; Text = ('{0}: can shrink by up to {1:N1} GB' -f $Pick.Letter, ($room / 1GB)) } }
+    $blocker = Get-ShrinkBlocker $Pick.Letter $since
+    $msg = ('{0}: can shrink by only {1:N0} MiB (needs {2:N0} MiB; Windows reports a minimum size of {3:N1} GB). {4}' -f $Pick.Letter, ([math]::Max(0, $room) / 1MB), ($need / 1MB), ($sup.SizeMin / 1GB), (Get-ShrinkAdvice $Pick.Letter $blocker))
+    return @{ Ok = $false; Known = $true; Text = $msg }
+}
 function Get-InstalledVolume($State) {
     $guid = Get-StateValue $State 'PartitionGuid'
     if (-not $guid) { return $null }
@@ -533,6 +572,12 @@ function Invoke-Install {
         if ($d.LargestFreeExtent -lt [int64]$SizeMiB * 1MB) { Fail ("disk {0} has no {1} MiB of unallocated space (largest extent {2:N0} MiB)" -f $DiskNumber, $SizeMiB, ($d.LargestFreeExtent / 1MB)) }
     }
     Show-Plan $layout $useShim $pick
+    if ($pick) {
+        $room = Test-ShrinkRoom $pick
+        if ($room.Ok) { Say ("Shrink room: " + $room.Text) }
+        elseif ($Action -eq 'plan' -or $DryRun) { Warn $room.Text }
+        else { Fail ($room.Text + ' Nothing was changed.') }
+    }
     $sys = $env:SystemDrive.TrimEnd(':')
     if ($useShim -and (Get-BitLockerOn $sys) -and -not $AllowBitLocker -and $Action -ne 'plan') { Fail "BitLocker protects ${sys}: - pass -AllowBitLocker once you have the recovery key" }
     if ($Action -eq 'plan' -or $DryRun) {
@@ -563,7 +608,7 @@ function Invoke-Install {
             $p = Get-Partition -DriveLetter $pick.Letter
             $sup = Get-PartitionSupportedSize -DriveLetter $pick.Letter
             $newSize = $p.Size - $bytes - $SlackBytes
-            if ($newSize -lt $sup.SizeMin) { Fail "$($pick.Letter): cannot shrink by $($SizeMiB + $SlackBytes / 1MB) MiB (Windows reports a minimum size of $([math]::Round($sup.SizeMin / 1GB, 1)) GB)" }
+            if ($newSize -lt $sup.SizeMin) { Fail ("$($pick.Letter): cannot shrink by $($SizeMiB + $SlackBytes / 1MB) MiB (Windows reports a minimum size of $([math]::Round($sup.SizeMin / 1GB, 1)) GB). " + (Get-ShrinkAdvice $pick.Letter (Get-ShrinkBlocker $pick.Letter (Get-Date).AddMinutes(-2)))) }
             $next = Get-Partition -DiskNumber $p.DiskNumber | Where-Object { $_.Offset -gt $p.Offset } | Sort-Object Offset | Select-Object -First 1
             Say "Shrinking $($pick.Letter): ..."
             Resize-Partition -DriveLetter $pick.Letter -Size $newSize
