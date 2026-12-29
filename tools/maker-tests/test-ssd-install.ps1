@@ -116,7 +116,7 @@ function Run([scriptblock]$Call) {
     Write-Host ("--- " + $Call.ToString().Trim())
     try { & $Call | Out-Host; return $true } catch { Write-Host "  threw: $($_.Exception.Message)"; return $false }
 }
-function Sha([string]$p) { if (-not (Test-Path -LiteralPath $p)) { return '' }; (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLowerInvariant() }
+function Sha([string]$p) { if (-not (Test-Path -LiteralPath $p)) { return '' }; $fs = [IO.File]::OpenRead($p); try { ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($fs)) -replace '-', '').ToLowerInvariant() } finally { $fs.Dispose() } }
 $shimSha = 'e103c5d02657879f141b086ed703584d28bb9e2721b423333be085ee1b4d397b'
 
 try {

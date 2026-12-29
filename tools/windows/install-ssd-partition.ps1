@@ -112,7 +112,12 @@ function Test-Admin {
     ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 function Need-Admin { if (-not (Test-Admin)) { Fail "'$Action' needs an elevated PowerShell (Run as administrator)." } }
-function Sha256([string]$Path) { (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant() }
+function Sha256([string]$Path) {
+    # .NET instead of Get-FileHash: Windows PowerShell started from PowerShell 7 inherits a module path
+    # under which Get-FileHash (a script function of Microsoft.PowerShell.Utility) does not load.
+    $fs = [IO.File]::OpenRead($Path)
+    try { return ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($fs)) -replace '-', '').ToLowerInvariant() } finally { $fs.Dispose() }
+}
 function Get-State {
     if (-not (Test-Path -LiteralPath $RegPath)) { return $null }
     return Get-ItemProperty -LiteralPath $RegPath
