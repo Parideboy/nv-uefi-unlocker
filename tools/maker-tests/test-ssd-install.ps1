@@ -245,7 +245,20 @@ try {
     Check ($out -match 'WARNING: F: can shrink by only' -and $out -match 'Plan only') 'plan warns about the pinned volume'
     $W.SizeMin = 10GB
 
-    # 10. Secure Boot off -> direct chain
+    # 10. a read-only loader build is refused (it would never unlock), -AllowReadOnly overrides
+    $roRoot = Join-Path $work 'usbroot-readonly'
+    Copy-Item -LiteralPath $UsbRoot -Destination $roRoot -Recurse
+    $roEfi = Join-Path $roRoot 'EFI\BOOT\BOOTX64.EFI'
+    $bytes = [IO.File]::ReadAllBytes($roEfi); $txt = [Text.Encoding]::ASCII.GetString($bytes)
+    $at = $txt.IndexOf('SELECTOR RESULT: SS0=')
+    Check ($at -ge 0) 'test layout loader is a transaction build'
+    if ($at -ge 0) { $bytes[$at] = [byte][char]'X'; [IO.File]::WriteAllBytes($roEfi, $bytes) }
+    $out = & { try { & $script install -UsbRoot $roRoot -Yes *>&1 | Out-String } catch { $_.Exception.Message } }
+    Check ($out -match 'READ-ONLY loader build' -and @($W.Parts).Count -eq 1 -and -not (Test-Path $testReg)) 'read-only loader refused, nothing changed'
+    $out = & { try { & $script plan -UsbRoot $roRoot -AllowReadOnly *>&1 | Out-String } catch { $_.Exception.Message } }
+    Check ($out -match 'Continuing because of -AllowReadOnly' -and $out -match 'loader READ-ONLY build') '-AllowReadOnly overrides with a warning'
+
+    # 11. Secure Boot off -> direct chain
     function global:Confirm-SecureBootUEFI { $false }
     Check (Run { & $script install -UsbRoot $UsbRoot -Yes -BootNext }) 'install (Secure Boot off, -BootNext)'
     Check ((Sha (Join-Path $volDir 'EFI\BOOT\BOOTX64.EFI')) -eq (Sha (Join-Path $UsbRoot 'EFI\BOOT\BOOTX64.EFI'))) 'BOOTX64.EFI is the unlocker itself'

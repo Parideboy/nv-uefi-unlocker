@@ -23,6 +23,8 @@ cargo build --release --manifest-path tools/pe-sbat/Cargo.toml   # needed for Se
     -BootEfi target\x86_64-unknown-uefi\release\loader.efi -Out ..\nvuu-build\usbroot -NoInstallPrompt
 ```
 
+`cargo efi` (the read-only build, which never unlocks) writes the **same** `loader.efi` path as `cargo efi-tx`. Don't run it between `cargo efi-tx` and the maker. The installer refuses a read-only loader (`-AllowReadOnly` overrides, for diagnostics only), and `plan` prints which build the layout carries.
+
 ### Plan, then install (elevated)
 
 ```powershell

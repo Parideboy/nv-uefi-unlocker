@@ -81,6 +81,8 @@ param(
     # Allow installing while BitLocker protects the system volume (the shim
     # chain changes the Secure Boot measurements: expect a recovery prompt).
     [switch]$AllowBitLocker,
+    # Accept a read-only loader build (cargo efi): it diagnoses and chains to Windows but never unlocks.
+    [switch]$AllowReadOnly,
     [switch]$DryRun,
     [switch]$Yes
 )
@@ -380,7 +382,17 @@ function Get-Layout([string]$Root) {
             [pscustomobject]@{ Src = $_.FullName; Rel = $_.FullName.Substring($Root.Length + 1); Size = $_.Length }
         })
     $total = ($files | Measure-Object -Property Size -Sum).Sum
-    return [pscustomobject]@{ Root = $Root; Families = [string]$m.families; Files = $files; Bytes = [int64]$total; Loader = $boot }
+    $tx = Test-TxLoader $boot
+    if (-not $tx) {
+        $msg = "$boot is a READ-ONLY loader build (cargo efi): it never unlocks the card. Build the transaction loader with 'cargo efi-tx' (and do not run 'cargo efi' afterwards - both write target\x86_64-unknown-uefi\release\loader.efi), regenerate the layout, then retry."
+        if ($AllowReadOnly) { Warn ($msg + ' Continuing because of -AllowReadOnly.') } else { Fail ($msg + ' (-AllowReadOnly installs it anyway, for diagnostics only.)') }
+    }
+    return [pscustomobject]@{ Root = $Root; Families = [string]$m.families; Files = $files; Bytes = [int64]$total; Loader = $boot; Tx = $tx }
+}
+function Test-TxLoader([string]$Path) {
+    # The transaction code (feature "tx") carries the selector-result log line; the read-only build has none.
+    $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($Path))
+    return $text.Contains('SELECTOR RESULT: SS0=')
 }
 # The file set that lands on the partition: the layout, with the shim chain swapped in when $UseShim.
 function Get-InstallSet($Layout, [bool]$UseShim, [string]$Staging) {
@@ -543,7 +555,7 @@ function Get-InstalledVolume($State) {
 
 # ---------------------------------------------------------------- plan / install
 function Show-Plan($Layout, [bool]$UseShim, $Pick) {
-    Say ("Layout     : {0} ({1} files, {2:N1} MB, families {3})" -f $Layout.Root, @($Layout.Files).Count, ($Layout.Bytes / 1MB), $Layout.Families)
+    Say ("Layout     : {0} ({1} files, {2:N1} MB, families {3}, loader {4})" -f $Layout.Root, @($Layout.Files).Count, ($Layout.Bytes / 1MB), $Layout.Families, $(if ($Layout.Tx) { 'transaction build' } else { 'READ-ONLY build' }))
     $sbNow = Get-SecureBootOn
     Say ("Secure Boot: firmware {0}; chain {1}" -f $(if ($sbNow) { 'ON' } else { 'off' }), $(if ($UseShim) { 'shim 16.1 -> MokManager / grubx64.efi (MOK hash enrollment)' } else { 'direct (BOOTX64.EFI = unlocker)' }))
     if ($UseShim) {
