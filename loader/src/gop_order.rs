@@ -21,6 +21,9 @@
 //!   3. the flip is in place (it is not already first),
 //!   4. every competitor is EDID-less, on a DIFFERENT PCI controller than
 //!      the console child, and (hide only) not matched by refusal rules.
+//!      Further outputs of the console card itself (several monitors on
+//!      one card) are not competitors: they are never touched and their
+//!      EDID does not count against this gate.
 //! Default since the #228 bench (2026-11-12, healthy-machine negative
 //! control: console-already-first = Noop, zero writes):
 //!   reorder - the competitor's controller drivers are stopped and
@@ -101,8 +104,12 @@ pub fn edid_size(handle: Handle) -> Option<u32> {
 // ---------------------------------------------------------------------------
 
 /// One GOP handle in LocateHandleBuffer order: (carries EDID, is the
-/// verified console child).
-pub type GopEntry = (bool, bool);
+/// verified console child, is another output of the console card itself).
+/// Several monitors on one card give the console child EDID-bearing
+/// siblings on the same PCI controller; they are never demoted (demoting
+/// one tears the console card's own controller) and their EDID is a
+/// second monitor, not an ambiguous topology.
+pub type GopEntry = (bool, bool, bool);
 
 #[derive(Debug, PartialEq)]
 pub enum OrderDecision {
@@ -128,14 +135,17 @@ pub fn decide(order: &[GopEntry]) -> OrderDecision {
         return OrderDecision::Noop;
     }
     let mut demote = Vec::new();
-    for (i, &(edid, _)) in order.iter().enumerate() {
-        if i == console {
+    for (i, &(edid, _, sibling)) in order.iter().enumerate() {
+        if i == console || sibling {
             continue;
         }
         if edid {
             return OrderDecision::Refuse("competitor carries EDID - ambiguous topology, use \\tx-gop-hide.txt");
         }
         demote.push(i);
+    }
+    if demote.is_empty() {
+        return OrderDecision::Noop;
     }
     OrderDecision::Demote(demote)
 }
@@ -384,10 +394,26 @@ fn key_matches(key: &HideKey, pci_handle: Handle) -> bool {
 }
 
 fn run_reorder(console_child: Handle, handles: &[Handle]) {
-    let order: Vec<GopEntry> = handles.iter().map(|h| (edid_size(*h).is_some(), *h == console_child)).collect();
+    // Sibling = another output of the console card (multi-monitor): same
+    // immediate PCI parent as the console child. Without a resolvable
+    // console parent nothing is a sibling and the Demote arm refuses below.
+    let console_parent_pre = parent_pci_of(console_child);
+    let order: Vec<GopEntry> = handles
+        .iter()
+        .map(|h| {
+            let sibling = *h != console_child
+                && console_parent_pre.is_some()
+                && parent_pci_of(*h) == console_parent_pre;
+            (edid_size(*h).is_some(), *h == console_child, sibling)
+        })
+        .collect();
     match decide(&order) {
         OrderDecision::Noop => {
-            info!("GOP-REORDER: console child already first - nothing to do");
+            if handles.first() == Some(&console_child) {
+                info!("GOP-REORDER: console child already first - nothing to do");
+            } else {
+                info!("GOP-REORDER: only further outputs of the console card sort ahead of the console child - nothing to demote");
+            }
         }
         OrderDecision::Refuse(reason) => {
             info!("GOP-REORDER: refused: {reason}");

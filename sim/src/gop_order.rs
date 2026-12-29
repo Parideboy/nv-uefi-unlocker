@@ -13,8 +13,12 @@
 //! a sink-proven console child; anything ambiguous refuses.
 
 /// One GOP handle in LocateHandleBuffer order: (carries EDID, is the
-/// verified console child).
-pub type GopEntry = (bool, bool);
+/// verified console child, is another output of the console card itself).
+/// Several monitors on one card give the console child EDID-bearing
+/// siblings on the same PCI controller; they are never demoted (demoting
+/// one tears the console card's own controller) and their EDID is a
+/// second monitor, not an ambiguous topology.
+pub type GopEntry = (bool, bool, bool);
 
 #[derive(Debug, PartialEq)]
 pub enum OrderDecision {
@@ -40,14 +44,17 @@ pub fn decide(order: &[GopEntry]) -> OrderDecision {
         return OrderDecision::Noop;
     }
     let mut demote = Vec::new();
-    for (i, &(edid, _)) in order.iter().enumerate() {
-        if i == console {
+    for (i, &(edid, _, sibling)) in order.iter().enumerate() {
+        if i == console || sibling {
             continue;
         }
         if edid {
             return OrderDecision::Refuse("competitor carries EDID - ambiguous topology, use \\tx-gop-hide.txt");
         }
         demote.push(i);
+    }
+    if demote.is_empty() {
+        return OrderDecision::Noop;
     }
     OrderDecision::Demote(demote)
 }
@@ -107,19 +114,19 @@ mod tests {
     // EDID-less competitor ahead of it.
     #[test]
     fn flip_demotes_the_headless_competitor() {
-        let order = [(false, false), (true, true)];
+        let order = [(false, false, false), (true, true, false)];
         assert_eq!(decide(&order), OrderDecision::Demote(vec![0]));
     }
 
     #[test]
     fn multiple_competitors_all_demoted() {
-        let order = [(false, false), (false, false), (true, true)];
+        let order = [(false, false, false), (false, false, false), (true, true, false)];
         assert_eq!(decide(&order), OrderDecision::Demote(vec![0, 1]));
     }
 
     #[test]
     fn console_first_is_a_noop() {
-        let order = [(true, true), (false, false)];
+        let order = [(true, true, false), (false, false, false)];
         assert_eq!(decide(&order), OrderDecision::Noop);
     }
 
@@ -127,7 +134,7 @@ mod tests {
     fn competitor_with_edid_refuses_the_whole_operation() {
         // Both heads carry sinks - ambiguous topology, operator must decide
         // via \tx-gop-hide.txt instead of the automatic path.
-        let order = [(true, false), (true, true)];
+        let order = [(true, false, false), (true, true, false)];
         assert_eq!(
             decide(&order),
             OrderDecision::Refuse("competitor carries EDID - ambiguous topology, use \\tx-gop-hide.txt")
@@ -136,7 +143,7 @@ mod tests {
 
     #[test]
     fn console_without_edid_refuses() {
-        let order = [(false, false), (false, true)];
+        let order = [(false, false, false), (false, true, false)];
         assert_eq!(
             decide(&order),
             OrderDecision::Refuse("console child carries no EDID - sink proof missing")
@@ -145,7 +152,7 @@ mod tests {
 
     #[test]
     fn console_not_enumerated_refuses() {
-        let order = [(false, false), (true, false)];
+        let order = [(false, false, false), (true, false, false)];
         assert_eq!(
             decide(&order),
             OrderDecision::Refuse("verified console child not enumerated")
@@ -154,8 +161,38 @@ mod tests {
 
     #[test]
     fn single_gop_console_first_never_writes() {
-        let order = [(true, true)];
+        let order = [(true, true, false)];
         assert_eq!(decide(&order), OrderDecision::Noop);
+    }
+
+    // Two monitors on the console card: the second output carries EDID too.
+    // It is a sibling, not an ambiguous competitor - the headless iGPU head
+    // ahead of the console is still demoted, the sibling never is.
+    #[test]
+    fn sibling_output_with_edid_does_not_refuse() {
+        let order = [(false, false, false), (true, true, false), (true, false, true)];
+        assert_eq!(decide(&order), OrderDecision::Demote(vec![0]));
+    }
+
+    #[test]
+    fn sibling_ahead_of_console_is_never_demoted() {
+        let order = [(true, false, true), (false, false, false), (true, true, false)];
+        assert_eq!(decide(&order), OrderDecision::Demote(vec![1]));
+    }
+
+    #[test]
+    fn only_siblings_ahead_is_a_noop() {
+        let order = [(false, false, true), (true, true, false), (true, false, true)];
+        assert_eq!(decide(&order), OrderDecision::Noop);
+    }
+
+    #[test]
+    fn foreign_edid_still_refuses_with_siblings_present() {
+        let order = [(true, false, false), (true, true, false), (true, false, true)];
+        assert_eq!(
+            decide(&order),
+            OrderDecision::Refuse("competitor carries EDID - ambiguous topology, use \\tx-gop-hide.txt")
+        );
     }
 
     #[test]

@@ -19,6 +19,8 @@
 
 Unlock your NVIDIA GPU’s Tensor compute performance. Boot from a USB stick, unlock, and continue into Windows, Linux, or any other operating system. No VBIOS flashing is needed; powering off clears the unlock.
 
+**This fork adds:** install on an internal SSD partition with a firmware boot entry, Secure Boot through shim 16 + MOK (with a loader fix for shim 16's image loader), and console handling for several monitors on one card. See **[docs/ssd-secureboot-multidisplay.en.md](docs/ssd-secureboot-multidisplay.en.md)**. These changes are host-tested only so far.
+
 **Read first → [the FAQ](docs/faq.en.md)** (USB file layout / relock and sleep / Thunderbolt and eGPU / Secure Boot / safety - most operational questions already have answers there; for the background concepts see [what are UEFI / DXE / chain loading](docs/faq.en.md#uefi-primer))
 
 [Watch the project trailer ↗](https://www.bilibili.com/video/BV1d6xN66ECM/) (Simplified Chinese)
