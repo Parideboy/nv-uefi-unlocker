@@ -392,10 +392,15 @@ function Get-InstallSet($Layout, [bool]$UseShim, [string]$Staging) {
     foreach ($e in $set) { $e | Add-Member -NotePropertyName Sha -NotePropertyValue (Sha256 $e.Src) }
     return [pscustomobject]@{ Files = $set; ImageHash = $hash }
 }
-function Put-File([string]$Source, [string]$Dest) {
-    # .NET on purpose: New-Item/Copy-Item reject \\?\Volume{guid}\ paths (the partition has no drive letter).
-    [void][IO.Directory]::CreateDirectory($Dest.Substring(0, $Dest.LastIndexOf('\')))
-    [IO.File]::Copy($Source, $Dest, $true)
+# A path on the partition: \\?\Volume{guid}\ + relative path (the partition has no drive letter).
+function Get-VolumeFile([string]$VolumePath, [string]$Rel) { return $VolumePath.TrimEnd('\') + '\' + $Rel.TrimStart('\') }
+function Put-File([string]$Source, [string]$VolumePath, [string]$Rel) {
+    # .NET on purpose: New-Item/Copy-Item reject \\?\Volume{guid}\ paths. A file at the volume root
+    # needs no folder - and CreateDirectory('\\?\Volume{guid}') without the trailing backslash fails
+    # with "syntax is incorrect" - so only a sub-folder is created, and with a trailing backslash.
+    $i = $Rel.LastIndexOf('\')
+    if ($i -gt 0) { [void][IO.Directory]::CreateDirectory((Get-VolumeFile $VolumePath $Rel.Substring(0, $i)) + '\') }
+    [IO.File]::Copy($Source, (Get-VolumeFile $VolumePath $Rel), $true)
 }
 function Sync-Volume([string]$VolumePath) {
     # Dismount so the next boot reads what was really written (and no stale cache survives Fast Startup).
@@ -403,7 +408,7 @@ function Sync-Volume([string]$VolumePath) {
     Start-Sleep -Seconds 2
 }
 function Copy-InstallSet($Set, [string]$VolumePath, [switch]$Prune) {
-    foreach ($f in $Set.Files) { Put-File $f.Src (Join-Path $VolumePath $f.Rel) }
+    foreach ($f in $Set.Files) { Put-File $f.Src $VolumePath $f.Rel }
     if ($Prune) {
         # update: drop files of the previous layout that the new one does not carry - assets,
         # boot files, the manifest, and the maker's five menu-managed config files (so a stale
@@ -424,7 +429,7 @@ function Copy-InstallSet($Set, [string]$VolumePath, [switch]$Prune) {
     }
     Sync-Volume $VolumePath
     foreach ($f in $Set.Files) {
-        $dst = Join-Path $VolumePath $f.Rel
+        $dst = Get-VolumeFile $VolumePath $f.Rel
         if (-not (Test-Path -LiteralPath $dst)) { Fail "$($f.Rel) is missing on the partition after copy" }
         if ((Sha256 $dst) -ne $f.Sha) { Fail "$($f.Rel) on the partition does not match its source (re-read after dismount)" }
     }
@@ -733,7 +738,7 @@ function Invoke-SecureBootAction {
         Invoke-Update
         return
     }
-    $grub = Join-Path $iv.Path $GrubRel
+    $grub = Get-VolumeFile $iv.Path $GrubRel
     if (-not (Test-Path -LiteralPath $grub)) { Fail "$GrubRel is missing on the partition - run 'update -UsbRoot ...'" }
     $pe = Resolve-PeSbat
     $h = ((Invoke-PeSbat $pe @('hash', $grub, '--json')) | ConvertFrom-Json).image_sha256
@@ -784,7 +789,7 @@ function Invoke-Status {
     }
     $iv = Get-InstalledVolume $s
     if (-not $iv) { Warn 'the installed partition was not found (or is not readable without elevation)'; return }
-    $log = Join-Path $iv.Path 'loader.log'
+    $log = Get-VolumeFile $iv.Path 'loader.log'
     if (Test-Path -LiteralPath $log) {
         $item = Get-Item -LiteralPath $log
         Say ("loader.log : {0:N0} bytes, written {1}" -f $item.Length, $item.LastWriteTime)

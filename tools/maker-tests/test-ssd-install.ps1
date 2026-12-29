@@ -27,6 +27,12 @@ $script = Join-Path $work 'install-ssd-partition.ps1'
 # ------------------------------------------------------------ fake world
 $global:VolDir = Join-Path $work 'vol'
 $volDir = $global:VolDir
+# The fake partition is reached exactly like the real one: through its \\?\Volume{guid}\ path
+# (here: the temp folder's volume + its path below the volume root).
+$tmpRoot = [IO.Path]::GetPathRoot($work)
+$global:VolRoot = (Get-Volume -DriveLetter $tmpRoot.Substring(0, 1)).Path
+$global:VolGuidPath = $global:VolRoot + $volDir.Substring($tmpRoot.Length) + '\'
+if ($global:VolRoot -notmatch '^\\\\\?\\Volume\{') { throw "no volume GUID path for $tmpRoot" }
 $global:W = @{
     Disks = @{ 5 = @{ Number = 5; FriendlyName = 'FAKE NVMe'; PartitionStyle = 'GPT'; BusType = 'NVMe'; Size = 200GB; LargestFreeExtent = 0 } }
     Parts = New-Object System.Collections.ArrayList
@@ -64,7 +70,7 @@ function global:Resize-Partition { [CmdletBinding(SupportsShouldProcess = $true)
 function global:New-Partition { [CmdletBinding(SupportsShouldProcess = $true)] 
     param([int]$DiskNumber, [int64]$Offset = -1, [int64]$Size)
     $n = [int](($W.Parts | Measure-Object -Property PartitionNumber -Maximum).Maximum) + 1
-    $p = [pscustomobject]@{ DiskNumber = $DiskNumber; PartitionNumber = $n; Offset = $Offset; Size = $Size; DriveLetter = 'Z'; Guid = ('{{22222222-2222-2222-2222-{0:D12}}}' -f $n); FS = $null; Label = ''; Path = ($global:VolDir + '\') }
+    $p = [pscustomobject]@{ DiskNumber = $DiskNumber; PartitionNumber = $n; Offset = $Offset; Size = $Size; DriveLetter = 'Z'; Guid = ('{{22222222-2222-2222-2222-{0:D12}}}' -f $n); FS = $null; Label = ''; Path = $global:VolGuidPath }
     [void]$W.Parts.Add($p); $p
 }
 function global:Set-Partition { [CmdletBinding(SupportsShouldProcess = $true)] param([int]$DiskNumber, [int]$PartitionNumber, [bool]$NoDefaultDriveLetter) }
@@ -127,6 +133,19 @@ $shimSha = 'e103c5d02657879f141b086ed703584d28bb9e2721b423333be085ee1b4d397b'
 
 try {
     if (Test-Path $testReg) { Remove-Item $testReg -Recurse -Force }
+
+    # 0. Put-File from a real volume root path (\\?\Volume{guid}\ + sub-folders), the shape that failed
+    #    with "syntax is incorrect" when the parent was the bare volume path
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($script, [ref]$null, [ref]$null)
+    foreach ($fn in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in 'Get-VolumeFile', 'Put-File' }, $true)) { . ([scriptblock]::Create($fn.Extent.Text)) }
+    $probeRel = $work.Substring($tmpRoot.Length) + '\probe\EFI\BOOT\x.efi'
+    $probeSrc = Join-Path $UsbRoot 'nvuu-stick.json'
+    Put-File $probeSrc $global:VolRoot $probeRel
+    Check (Test-Path -LiteralPath (Join-Path $work 'probe\EFI\BOOT\x.efi')) 'Put-File creates sub-folders below a \\?\Volume{guid}\ root'
+    [void](New-Item -ItemType Directory -Path $volDir -Force)
+    Put-File $probeSrc $global:VolGuidPath.TrimEnd('\') 'root.bin'
+    Check (Test-Path -LiteralPath (Join-Path $volDir 'root.bin')) 'Put-File copies a root-level file (volume path without trailing backslash)'
+    Remove-Item -LiteralPath $volDir -Recurse -Force
 
     # 1. install with Secure Boot on -> shim chain
     Check (Run { & $script install -UsbRoot $UsbRoot -Yes }) 'install returns'
